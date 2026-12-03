@@ -12,6 +12,12 @@ log = "0.4"
 wgpu = "30.0"
 pollster = "0.3"
 
+
+[dependencies.image]
+version = "0.24"
+default-features = false
+features = ["png","jpeg"]
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 
