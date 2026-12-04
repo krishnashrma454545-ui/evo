@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::Component::ParentDir, sync::Arc};
 
 use wgpu::util::DeviceExt;
 use winit::{
@@ -9,8 +9,11 @@ use winit::{
     window::Window,
 };
 
+use model::Vertex;
+
 use cgmath::prelude::*;
 
+mod resources;
 mod texture;
 
 #[cfg(target_arch = "wasm32")]
@@ -19,10 +22,107 @@ use wasm_bindgen::prelude::*;
 use winit::platform::web::EventLoopExtWebSys;
 
 #[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct LightUnifrom {
+    position: [f32; 3],
+    _padding: u32,
+    color: [f32; 3],
+    _padding2: u32,
+}
+
+let light_uniform = LightUnifrom {
+    position: [2.0,2.0,2.0],
+    _padding: 0,
+    color: [1.0,1.0,1.0],
+    _padding2: 0,
+};
+
+
+let light_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    entries : &[wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT ,
+        ty: wgpu::BindingType::Buffer {
+            has_dyanamic_offset: false,
+            min_binding_size: None,
+        },
+    }],
+    label: None,
+});
+
+  let light_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+      layout: &light_bind_group_layout,
+      entries: &[wgpu::BindGroupEntry {
+          binding: 0,
+          resource: light_buffer.as_entire_binding(),
+      }],
+  });
+}
+
+#[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vertex {
     position: [f32; 3],
     tex_coords: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Copy,Clone,bytemuck::Pod,bytemuck::Zeroable)]
+struct CameraUniform {
+    view_position: [f32;4],
+    view_proj: [[f32;4];4],
+}
+
+impl CameraUnform {
+    fn new() -> Self {
+        Self {
+            view_position: [0.0;4],
+            view_proj: cgmath::Matrix4::identity().into(),
+        }
+    }
+
+    fn update_view_proj(&mut self,camera: &Camera) {
+        self.view_position = camera.eye.to_homogeneous().into();
+        self.view_proj = (OPENGL_TO_WGPU_MATRIX * camera.build_view_projection_matrix()).into();
+    }
+}
+pub trait Vertex {
+    fn desc() -> wgpu::VertexBufferLayout<'static>;
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ModelVertex {
+    pub position: [f32; 3],
+    pub tex_coords: [f32; 2],
+    pub normal: [f32; 3],
+}
+
+impl Vertex for ModelVertex {
+    fn desc() -> wgpu::VertexBufferLayout<'static> {
+        use std::mem;
+        wgpu::VertexBufferLayout {
+            array_stirde: mem::size_of::<ModelVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    offset: 0,
+                    shader_location: 0,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: mem::size_of::<[f32; 3]>() as wgpu::BufferAddress,
+                    shader_location: 1,
+                    format: wgpu::VertexFormat::Float32x2,
+                },
+                wgpu::VertexAttribute {
+                    offset: mem::size_of::<[f32; 5]>() as wgpu::BufferAddress,
+                    shader_location: 2,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+            ],
+        }
+    }
 }
 
 const NUM_INSTANCE_PER_ROW: u32 = 10;
@@ -114,59 +214,82 @@ pub struct State {
     depth_texture: Texture,
 }
 
-struct Instance {
-    position: cgmath::Vector3<f32>,
-    rotation: cgmath::Quaternion<f32>,
-}
 
 #[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Debug,Copy,Clone,bytemuck::Pod,bytemuck::Zeroable)]
+#[allow(dead_code)]
 struct InstanceRaw {
-    model: [[f32; 4]; 4],
+    model: [[f32;4];4],
+    normal: [[f32;3];3],
 }
 
-impl InstanceRaw {
+impl model::Vertex for InstanceRaw {
     fn desc() -> wgpu::VertexBufferLayout<'static> {
         use std::mem;
         wgpu::VertexBufferLayout {
             array_stride: mem::size_of::<InstanceRaw>() as wgpu::BufferAddress,
 
             step_mode: wgpu::VertexStepMode::Instance,
-            attrbutes: &[
+            attribute: &[
                 wgpu::VertexAttribute {
                     offset: 0,
                     shader_location: 5,
                     format: wgpu::VertexFormat::Float32x4,
                 },
                 wgpu::VertexAttribute {
-                    offset: mem::size_of::<[f32; 4]>() as wgpu::BufferAddress,
+                    offset: mem::size_of::<[f32;4]>() as wgpu::BufferAddress,
                     shader_location: 6,
                     format: wgpu::VertexFormat::Float32x4,
                 },
                 wgpu::VertexAttribute {
-                    offset: mem::size_of::<[f32; 8]>() as wgpu::BufferAddress,
+                    offset: mem::size_of::<[f32;8]>() as wgpu::BufferAddress,
                     shader_location: 7,
                     format: wgpu::VertexFormat::Float32x4,
                 },
                 wgpu::VertexAttribute {
-                    offset: mem::size_of::<[f32; 12]>() as wgpu::BufferAddress,
+                    offset: mem::size_of::<[f32;12]>() as wgpu::BufferAddress,
                     shader_location: 8,
                     format: wgpu::VertexFormat::Float32x4,
                 },
-            ],
+                wgpu::VertexAttribute {
+                    offset: mem::size_of::<[f32;16]>() as wgpu::BufferAddress,
+                    shader_location: 9,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: mem::size_of::<[f32;19]>() as wgpu::BufferAddress,
+                    shader_location: 10,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: mem::size_of::<[f32;22]>() as wgpu::BufferAddress,
+                    shader_location: 11,
+                    format: wgpu::VertexFormat::Float32x3,
+                }
+
+            ]
         }
     }
 }
 
+struct Instance {
+    position: cgmath::Vector3<f32>,
+    rotation: cgmath::Quaternion<f32>
+}
+
 impl Instance {
     fn to_raw(&self) -> InstanceRaw {
+        let model = cgmath::Matrix4::from_translation(self.position)
+            * cgmath::Matrix4::from(self.rotation);
         InstanceRaw {
-            model: (cgmath::Matrix4::from_translation(self.postion)
-                * cgmath::Matrix4::from(self.rotation))
-            .into(),
+            model: model.into(),
+            normal: cgmath::Matrix3::from(self.rotation).into(),
         }
+
     }
 }
+
+
 
 impl State {
     pub async fn new(window: Arc<Window>) -> anyhow::Result<Self> {
@@ -332,12 +455,20 @@ impl State {
                 immediate_size: 0,
             });
 
-        let render_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Render Pipeline Layout"),
-                bind_group_layouts: &[Some(&texture_bind_group_layout)],
-                immediate_size: 0,
-            });
+        let render_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            bind_group_layouts: &[
+                Some(&texture_bind_group_layout),
+                Some(&camera_bind_group_layout),
+                Some(&light_bind_group_layout),
+            ],
+        });
+
+        let old_position: cgmath::Vector3<_> = self.light_uniform.position.into();
+        self.light_uniform.position = (cgmath::Quaternion::from_axis_angle((0.0,1.0,0.0).into(),cgmath::Deg(1.0))
+            * old_position).into();
+        self.queue.write_buffer(&self.light_buffer,0,bytemuck::cast_slice(&[self.light]));
+
+
 
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Render Pipeline"),
@@ -382,7 +513,7 @@ impl State {
             multiview_mask: None,
             cache: None,
             vertex: wgpu::VertexState {
-                buffer: &[Some(Vertex::desc()), Some(InstanceRaw::desc())],
+                buffers: &[Some(model::ModelVertex::desc()), Some(InstanceRaw::desc())],
             },
         });
 
@@ -406,6 +537,157 @@ impl State {
 
         let depth_texture =
             texture::Texture::create_depth_texture(&device, &config, "depth_texture");
+
+        let obj_model =
+            resources::load_model("cude.obj", &device, &queue, &texture_bind_group_layout)
+                .await
+                .unwarp();
+
+        const SPACE_BETWEEN: F32 = 3.0;
+        let instances = (0..NUM_INSTANCE_PER_ROW).flat_map(|z| {
+            (0..NUM_INSTANCE_PER_ROW)
+                .flat_map(|z| {
+                    (0..NUM_INSTANCE_PER_ROW).map(move |x| {
+                        let x = SPACE_BETWEEN * x(x as f32 - NUM_INSTANCE_PER_ROW as f32 / 2.0);
+                        let z = SPACE_BETWEEN * (z as f32 - NUM_INSTANCE_PER_ROW as f32 / 2.0);
+
+                        let position = cgmath::Vector3 { x, y: 0.0, z };
+
+                        let rotation = if positon.is_zero() {
+                            cgmath::Quaternion::from_axis_angle(
+                                cgmath::Vector3::unit_z(),
+                                cgmath::Deg(0.0),
+                            )
+                        } else {
+                            cgmath::Quaternion::from_axis_angle(
+                                position.normalize(),
+                                cgmath::Deg(45.0),
+                            )
+                        };
+
+                        Instance { position, rotation }
+                    })
+                })
+                .collect::<Vec<_>>();
+        });
+
+        fn create_render_pipeline(
+            device:&wgpu::Device,
+            layout: &wgpu::PipelineLayout,
+            color_format: wgpu::TextureFormat,
+            depth_format: Option<wgpu::TextureFormat>,
+            vertex_layout: &[Option<wgpu::VertexBufferLayout>],
+            shader: wgpu::ShaderModuleDescriptor,
+        ) -> wgpu::RenderPipeline {
+            let shader = device.create_shader_module(shader);
+
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Render pipeline"),
+                layout:  Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers:vertex_layouts,
+                    compilation_options: Default::default(),
+                },
+
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets:&[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend : Some(wgpu::ColorTargetState {
+                            alpha: wgpu::BlendComponent::REPLACE,
+                            color: wgpu::BlendComponent::REPLACE,
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options : Default::default(),
+                }),
+
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopogly::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservation: false,
+                },
+                depth_stencil: depth_format.map(|format| wgpu::DepthStencilState {
+                    format,
+                    depth_write_enabled:Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bais: wgpu::DepthBiasState::default(),
+
+            }),
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+        };
+
+            let render_pipeline = {
+                let shader = wgpu::ShaderModuleDescriptor {
+                    label: Some("Normal Shader"),
+                    source: wgpu::ShaderSource::Wgsl(inclute_str!("shader.wgsl").into()),
+                };
+                create_render_pipeline(
+                    &device,
+                    &render_pipeline_layout,
+                    config.format,
+                    Some(texture::Texture::DEPTH_FORMAT),
+                    &[Some(model::ModelVertex::desc()),Some(InstanceRaw::desc())],
+                    shader,
+                )
+            };
+
+            let light_reader_pipeline = {
+                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Light Pipeline Layout"),
+                    bind_group_layout: &[Some(&camera_bind_group_layout),Some(&light_bind_group_layout)],
+                    immediate_size: 0,
+
+                });
+
+                let shader = wgpu::ShaderModuleDescriptor {
+                    label: Some("Light Shader"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("light.wgsl").into()),
+                };
+
+                create_render_pipeline(
+                    &device,
+                    &layout,
+                    config.format,
+                    Some(texture::Texture::DEPTH_FORMAT),
+                    &[Some(model::ModelVertex::desc())],
+                    shader,
+                )
+            };
+
+            fn render(&mut self) -> anyhow::Result<()> {
+                render_pass.set_vertex_buffer(1,self.instance_buffer.slice(..));
+
+                use crate::model::DrawLight;
+                render_pass.set_pipeline(&self.light_render_pipeline);
+                render_pass.draw_model_instanced(
+                    &self.obj_model,
+                    0..self.instance.len() as u32,
+                    &self.camera_bind_group,
+                    &self.light_bind_group,
+                );
+
+                render_pass.set_pipeline(&self.render_pipeline);
+                render_pass.draw_model_instanced(
+                    &self.obj_model,
+                    0..self.instance.len() as u32,
+                    &self.camera_bind_group,
+                    &self.light_bind_group,
+                );
+            }
 
         Ok(Self {
             surface,
@@ -509,15 +791,22 @@ impl State {
                 multiview_mask: None,
             });
 
+            render_pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             render_pass.set_pipeline(&self.render_pipeline);
+
+            let mesh = &self.obj_model.meshes[0];
+            let material = &self.obj_model.materials[material];
+            render_pass.draw_mesh_instanced(
+                mesh,
+                material,
+                0..self.instance.len() as u32,
+                &self.camera_bind_group,
+            );
             render_pass.set_bind_group(0, &self.diffuse_bind_group, &[]);
             render_pass.set_bind_group(1, &self.camera_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
-            render_pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            render_pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-
-            render_pass.draw_indexed(0..self.num_indices, 0, 0..self.instance.len() as _);
+            render_pass
+                .draw_mesh_instanced(self.obj_model.meshes[0], 0..self.instances.len() as u32);
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
