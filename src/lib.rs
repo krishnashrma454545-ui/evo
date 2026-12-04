@@ -9,6 +9,8 @@ use winit::{
     window::Window,
 };
 
+use cgmath::prelude::*;
+
 mod texture;
 
 #[cfg(target_arch = "wasm32")]
@@ -22,6 +24,10 @@ struct Vertex {
     position: [f32; 3],
     tex_coords: [f32; 2],
 }
+
+const NUM_INSTANCE_PER_ROW: u32 = 10;
+const INSTANCE_DISPLACEMENT: cgmath::Vector3<f32> =
+    cgmath::Vector3::new(NUM_INSTANCE_PER_ROW as f32 * 0.5);
 
 impl Vertex {
     fn desc() -> wgpu::VertexBufferLayout<'static> {
@@ -87,6 +93,63 @@ pub struct State {
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     camera_controller: CameraController,
+
+    instances: Vec<Instance>,
+    instance_buffer: wgpu::Buffer,
+}
+
+struct Instance {
+    position: cgmath::Vector3<f32>,
+    rotation: cgmath::Quaternion<f32>,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct InstanceRaw {
+    model: [[f32; 4]; 4],
+}
+
+impl InstanceRaw {
+    fn desc() -> wgpu::VertexBufferLayout<'static> {
+        use std::mem;
+        wgpu::VertexBufferLayout {
+            array_stride: mem::size_of::<InstanceRaw>() as wgpu::BufferAddress,
+
+            step_mode: wgpu::VertexStepMode::Instance,
+            attrbutes: &[
+                wgpu::VertexAttribute {
+                    offset: 0,
+                    shader_location: 5,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: mem::size_of::<[f32; 4]>() as wgpu::BufferAddress,
+                    shader_location: 6,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: mem::size_of::<[f32; 8]>() as wgpu::BufferAddress,
+                    shader_location: 7,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: mem::size_of::<[f32; 12]>() as wgpu::BufferAddress,
+                    shader_location: 8,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+            ],
+        }
+    }
+}
+
+impl Instance {
+    fn to_raw(&self) -> InstanceRaw {
+        InstanceRaw {
+            model: (cgmath::Matrix4::from_translation(self.postion)
+                * cgmath::Matrix4::from(self.rotation))
+            .into(),
+        }
+    }
 }
 
 impl State {
@@ -111,6 +174,31 @@ impl State {
                 apply_limit_buckets: false,
             })
             .await?;
+
+        let instances = (0..NUM_INSTANCE_PER_ROW)
+            .flat_map(|z| {
+                let position = cgmath::Vector3 {
+                    x: x as f32,
+                    y: 0.0,
+                    z: z as f32,
+                } - INSTANCE_DISPLACEMENT;
+
+                let rotation = if position.is_zero() {
+                    cgmath::Quaternion::from_axis_angle(cgmath::Vector3::uint_z(), cgmath::Deg(0.0))
+                } else {
+                    cgmath::Quaternion::from_axis_angle(position.normalize(), cgmath::Deg(45.0))
+                };
+
+                Instance { position, rotation }
+            })
+            .collect::<Vec<_>>();
+
+        let instance_data = instance.iter().map(Instance::to_raw).collect::<Vec<_>>();
+        let instance_buffer = devicel.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Instance buffer"),
+            contents: bytemuck::cast_slice(&instance_data),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -216,6 +304,8 @@ impl State {
                 label: Some("camera_bind_group_layout"),
             });
 
+        let camera_controller = CameraController::new(0.2);
+
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Render Pipeline Layout"),
@@ -269,6 +359,9 @@ impl State {
             },
             multiview_mask: None,
             cache: None,
+            vertex: wgpu::VertexState {
+                buffer: &[Some(Vertex::desc()), Some(InstanceRaw::desc())],
+            },
         });
 
         let diffuse_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -304,7 +397,10 @@ impl State {
             camera_uniform,
             camera_buffer,
             camera_bind_group,
+            camera_controller,
             window,
+            instances,
+            instance_buffer,
         })
     }
 
@@ -318,8 +414,10 @@ impl State {
     }
 
     fn handle_key(&self, event_loop: &ActiveEventLoop, code: KeyCode, is_pressed: bool) {
-        if let (KeyCode::Escape, true) = (code, is_pressed) {
+        if code == KeyCode::Escape && is_presed {
             event_loop.exit();
+        } else {
+            self.camera_controller.handle_key(code, is_pressed);
         }
     }
 
@@ -378,8 +476,13 @@ impl State {
 
             render_pass.set_pipeline(&self.render_pipeline);
             render_pass.set_bind_group(0, &self.diffuse_bind_group, &[]);
+            render_pass.set_bind_group(1, &self.camera_bind_group, &[]);
             render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            render_pass.draw(0..self.num_vertices, 0..1);
+
+            render_pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            render_pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+
+            render_pass.draw_indexed(0..self.num_indices, 0, 0..self.instance.len() as _);
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
